@@ -1,0 +1,20 @@
+# Determinism guards. See CLAUDE.md / AGENTS.md ("never use wall-clock time or real threads")
+# and docs/DECISIONS.md (ADR-002, ADR-008). Do not `#[allow]` these without a new ADR.
+
+disallowed-methods = [
+    { path = "std::time::Instant::now", reason = "wall-clock time breaks replay; use clockwork::time::now" },
+    { path = "std::time::SystemTime::now", reason = "wall-clock time breaks replay; use clockwork::time::now" },
+    { path = "std::thread::sleep", reason = "real sleeping breaks replay; use clockwork::time::sleep" },
+    { path = "std::thread::spawn", reason = "real threads break determinism; use clockwork::spawn" },
+    { path = "std::thread::scope", reason = "real threads break determinism; use clockwork::spawn" },
+    { path = "std::thread::Builder::spawn", reason = "real threads break determinism; use clockwork::spawn" },
+    { path = "std::thread::Builder::spawn_scoped", reason = "real threads break determinism; use clockwork::spawn" },
+]
+
+disallowed-types = [
+    { path = "std::time::Instant", reason = "wall-clock time; use clockwork::time::Instant (virtual)" },
+    { path = "std::time::SystemTime", reason = "wall-clock time; use clockwork::time::Instant (virtual)" },
+    { path = "std::collections::HashMap", reason = "random iteration order breaks replay; use BTreeMap" },
+    { path = "std::collections::HashSet", reason = "random iteration order breaks replay; use BTreeSet" },
+    { path = "std::hash::RandomState", reason = "OS randomness breaks replay" },
+]

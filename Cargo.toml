@@ -1,0 +1,22 @@
+[package]
+name = "clockwork"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Deterministic simulation testing for Rust: seeded executor, virtual clock, simulated network and disk."
+license = "MIT OR Apache-2.0"
+readme = "README.md"
+repository = "https://github.com/harshal-rembhotkar/clockwork"
+publish = false
+
+# ADR-010: zero dependencies, including dev-dependencies.
+[dependencies]
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+
+[lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+print_stdout = "warn"
