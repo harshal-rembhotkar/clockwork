@@ -12,8 +12,8 @@ the seed is the complete bug report.
 ```mermaid
 flowchart TD
     W["Workload and invariants (user test code)"] --> N["Nodes and lifecycle: crash, restart 📋 M4"]
-    N --> NET["Simulated network 📋 M2"]
-    N --> DISK["Simulated disk 📋 M3"]
+    N --> NET["Simulated network ✅ M2"]
+    N --> DISK["Simulated disk ✅ M3"]
     NET --> CORE
     DISK --> CORE
     subgraph CORE["Deterministic core ✅ M1"]
@@ -29,16 +29,18 @@ Each layer talks only to the layer beneath it. The network and disk are not
 special: they are ordinary library code built on `spawn`, timers, and their own
 RNG stream. This keeps the core small and makes every fault replayable for free.
 
-## Module map (milestone 1)
+## Module map
 
 | Module | Responsibility |
 |---|---|
-| `runtime.rs` | `Sim`, `Config`, `Handle`, `SimError`, and **the run loop**. Owns tasks, ready queue, timers, clock, RNG streams, trace. |
+| `runtime.rs` | `Sim`, `Config`, `Handle`, `SimError`, and **the run loop**. Owns tasks, ready queue, timers, clock, RNG streams (`scheduler`, `user`, `net`, `disk`), trace. |
 | `task.rs` | `TaskId`, `JoinHandle`, `JoinError`, `yield_now`, and the waker. |
 | `time.rs` | Virtual `Instant`, `Sleep`, `sleep`, `sleep_until`, `timeout`, `now`. |
 | `rng.rs` | `SplitMix64`, `DetRng` (xoshiro256\*\*), stream derivation, `with_rng`. |
 | `trace.rs` | `TraceEvent`, the FNV-1a running hash, `record`, divergence finder. |
 | `sync.rs` | Single-threaded `oneshot` and unbounded `mpsc` channels. |
+| `net.rs` | `NodeId`, `Network`, `Endpoint`, `NetSender`, `NetConfig`, `PartitionSchedule` (M2). |
+| `disk.rs` | `DiskId`, `Disk`, `DiskConfig`, `DiskError`, volatile cache vs durable sectors (M3). |
 | `harness.rs` | `check_seeds`, `check_determinism`, `CLOCKWORK_SEED` parsing. |
 | `context.rs` | Thread-local "current simulation" used by the free functions. |
 
@@ -102,8 +104,8 @@ Properties that follow from this loop:
 A run is a pure function of `(code, Config)`. To keep it so:
 
 1. **Seeded randomness only.** `DetRng::for_stream(seed, label)` derives
-   independent streams. In M1 these are `"scheduler"` and `"user"`.
-   `Handle::fork_rng(label)` gives a subsystem or node its own stream.
+   independent streams: `"scheduler"`, `"user"`, `"net"`, and `"disk"`.
+   `Handle::fork_rng(label)` gives a component or node its own stream.
 2. **Virtual time only.** `Instant` is nanoseconds since simulation start (u64).
 3. **One thread.** Runtime handles are `!Send`. The thread-local context is set
    only for the duration of `block_on`.
@@ -118,25 +120,32 @@ A run is a pure function of `(code, Config)`. To keep it so:
 `tests/golden.rs` pins one scenario's hash. This catches accidental changes to
 scheduling or RNG consumption across commits.
 
-## Simulated network 📋 M2 (design sketch)
+## Simulated network ✅ M2
 
-- `Network` holds `NodeId`s and endpoints. `Endpoint::send(to, msg)` schedules
-  delivery after a latency drawn from the `"net"` RNG stream.
-- Faults, each configured by probability in `NetConfig`: **drop**, **duplicate**,
-  **delay** (latency distribution with a long tail), **reorder** (independent
-  latencies, or optional per-link FIFO), and **partitions** (explicit
-  `partition(a, b)` / `heal()` plus a random partition schedule).
-- Delivery is a timer plus an inbox push, so it goes through the core run loop
-  and is traced (`TraceEvent::Net*`).
+- `Network` holds `NodeId`s, `Endpoint<M>` / `NetSender<M>` handles, and
+  per-node `mpsc` inboxes. `Endpoint::send(to, msg)` spawns a delivery task
+  that sleeps until `deliver_at` (drawn from `"net"`), re-checks partitions on
+  arrival, and pushes `(from, msg)` into the recipient inbox.
+- Faults configured in `NetConfig`: **drop**, **duplicate**, **delay** (normal
+  and long-tail distribution), **reorder** (independent latencies, or
+  `fifo_per_link` monotonicity), and **partitions** (`partition(a, b)`,
+  `isolate(node)`, `heal()`, plus optional `PartitionSchedule` driven by a
+  `Weak`-held background task).
+- Every send, delivery, drop (`Fault`, `Partition`, `NoRoute`, `Closed`),
+  partition, and heal emits a `TraceEvent::Net*`.
 
-## Simulated disk 📋 M3 (design sketch)
+## Simulated disk ✅ M3
 
-- Per-node `Disk` with sector-granular contents (default 4 KiB) split into a
-  **durable** image and a **volatile** write cache.
-- `write` lands in the cache. `fsync` makes it durable or **fails** (configurable
-  probability). After a failed fsync the cache contents are undefined, which is
-  modelled as a random subset of sectors applied.
-- On crash, unsynced writes are lost, applied, or **torn** (a random prefix of
-  sectors persisted, partial-sector tearing optional).
-- Optional read errors, latent corruption (bit flips), and per-operation latency.
-  All decisions come from the `"disk"` RNG stream and are traced.
+- `Disk` holds sector-addressed contents (default 4 KiB) split into a
+  **durable** `BTreeMap<u64, Vec<u8>>` image and a **volatile** write cache.
+- `write` validates alignment and bounds, sleeps for op latency, and inserts
+  sectors into the volatile cache. `fsync` flushes them to the durable image—or
+  fails with `DiskError::FsyncFailed`, applying an independent 50% random subset
+  of dirty sectors and clearing the cache.
+- `crash()` increments a generation counter (aborting in-flight ops with
+  `DiskError::Crashed`) and resolves unsynced writes through the fault model:
+  lost, persisted, or **torn** (shuffled dirty prefix, with optional random
+  byte-offset partial-sector tearing).
+- `read` serves from volatile cache then durable image, injecting optional
+  `DiskError::IoError` and latent single-bit flips (`bit_flip_probability` /
+  `corrupt_sector`). All choices come from `"disk"` and emit `TraceEvent::Disk*`.

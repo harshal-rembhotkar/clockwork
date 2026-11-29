@@ -9,6 +9,8 @@
 use std::fmt;
 
 use crate::context;
+use crate::disk::DiskId;
+use crate::net::{DropReason, NodeId};
 use crate::task::TaskId;
 use crate::time::Instant;
 
@@ -62,6 +64,119 @@ pub enum TraceEvent {
         /// The annotation.
         message: String,
     },
+    /// A network packet was submitted for delivery.
+    NetSend {
+        /// Virtual time of the send.
+        at: Instant,
+        /// Sending node.
+        from: NodeId,
+        /// Destination node.
+        to: NodeId,
+        /// Per-network sequence number.
+        seq: u64,
+    },
+    /// A network packet was delivered into the recipient inbox.
+    NetDeliver {
+        /// Virtual time of delivery.
+        at: Instant,
+        /// Sending node.
+        from: NodeId,
+        /// Destination node.
+        to: NodeId,
+        /// Per-network sequence number.
+        seq: u64,
+    },
+    /// A network packet was dropped.
+    NetDrop {
+        /// Virtual time of the drop.
+        at: Instant,
+        /// Sending node.
+        from: NodeId,
+        /// Destination node.
+        to: NodeId,
+        /// Per-network sequence number.
+        seq: u64,
+        /// Why it was dropped.
+        reason: DropReason,
+    },
+    /// Network links were partitioned or a node was isolated.
+    NetPartition {
+        /// Virtual time of the partition.
+        at: Instant,
+        /// Human-readable partition description.
+        detail: String,
+    },
+    /// All network partitions were healed.
+    NetHeal {
+        /// Virtual time of healing.
+        at: Instant,
+    },
+    /// A disk read completed.
+    DiskRead {
+        /// Virtual time of completion.
+        at: Instant,
+        /// Target disk.
+        disk: DiskId,
+        /// First sector read.
+        start_sector: u64,
+        /// Number of sectors read.
+        sectors: u64,
+    },
+    /// A disk write landed in the volatile write cache.
+    DiskWrite {
+        /// Virtual time of completion.
+        at: Instant,
+        /// Target disk.
+        disk: DiskId,
+        /// First sector written.
+        start_sector: u64,
+        /// Number of sectors written.
+        sectors: u64,
+    },
+    /// A disk fsync completed or failed.
+    DiskFsync {
+        /// Virtual time of completion.
+        at: Instant,
+        /// Target disk.
+        disk: DiskId,
+        /// Whether the fsync succeeded.
+        ok: bool,
+    },
+    /// A disk experienced power loss and resolved its volatile cache.
+    DiskCrash {
+        /// Virtual time of the crash.
+        at: Instant,
+        /// Target disk.
+        disk: DiskId,
+        /// Dirty sectors persisted to durable storage.
+        persisted_sectors: u64,
+        /// Dirty sectors discarded.
+        lost_sectors: u64,
+        /// Byte split offset if a sector was partially torn.
+        torn_byte: Option<usize>,
+    },
+    /// A disk read failed with an injected I/O error.
+    DiskError {
+        /// Virtual time of the error.
+        at: Instant,
+        /// Target disk.
+        disk: DiskId,
+        /// Sector that errored.
+        sector: u64,
+    },
+    /// A latent single-bit flip occurred on a durable sector.
+    DiskCorrupt {
+        /// Virtual time of corruption.
+        at: Instant,
+        /// Target disk.
+        disk: DiskId,
+        /// Corrupted sector.
+        sector: u64,
+        /// Byte offset inside the sector.
+        byte_offset: usize,
+        /// Bit index (`0..8`) flipped.
+        bit: u8,
+    },
 }
 
 const TAG_SPAWN: u8 = 1;
@@ -70,6 +185,17 @@ const TAG_COMPLETE: u8 = 3;
 const TAG_ABORT: u8 = 4;
 const TAG_ADVANCE: u8 = 5;
 const TAG_USER: u8 = 6;
+const TAG_NET_SEND: u8 = 7;
+const TAG_NET_DELIVER: u8 = 8;
+const TAG_NET_DROP: u8 = 9;
+const TAG_NET_PARTITION: u8 = 10;
+const TAG_NET_HEAL: u8 = 11;
+const TAG_DISK_READ: u8 = 12;
+const TAG_DISK_WRITE: u8 = 13;
+const TAG_DISK_FSYNC: u8 = 14;
+const TAG_DISK_CRASH: u8 = 15;
+const TAG_DISK_ERROR: u8 = 16;
+const TAG_DISK_CORRUPT: u8 = 17;
 
 impl TraceEvent {
     fn hash_into(&self, hasher: &mut Fnv64) {
@@ -89,8 +215,121 @@ impl TraceEvent {
                 hasher.write_u64(to.as_nanos());
             }
             TraceEvent::User { at, task, message } => hash_user(hasher, *at, *task, message),
+            TraceEvent::NetSend { at, from, to, seq } => {
+                hash_net_packet(hasher, TAG_NET_SEND, *at, *from, *to, *seq);
+            }
+            TraceEvent::NetDeliver { at, from, to, seq } => {
+                hash_net_packet(hasher, TAG_NET_DELIVER, *at, *from, *to, *seq);
+            }
+            TraceEvent::NetDrop {
+                at,
+                from,
+                to,
+                seq,
+                reason,
+            } => {
+                hash_net_packet(hasher, TAG_NET_DROP, *at, *from, *to, *seq);
+                let code = match reason {
+                    DropReason::Fault => 1,
+                    DropReason::Partition => 2,
+                    DropReason::NoRoute => 3,
+                    DropReason::Closed => 4,
+                };
+                hasher.write(&[code]);
+            }
+            TraceEvent::NetPartition { at, detail } => {
+                hasher.write(&[TAG_NET_PARTITION]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(detail.len() as u64);
+                hasher.write(detail.as_bytes());
+            }
+            TraceEvent::NetHeal { at } => {
+                hasher.write(&[TAG_NET_HEAL]);
+                hasher.write_u64(at.as_nanos());
+            }
+            TraceEvent::DiskRead {
+                at,
+                disk,
+                start_sector,
+                sectors,
+            } => hash_disk_io(hasher, TAG_DISK_READ, *at, *disk, *start_sector, *sectors),
+            TraceEvent::DiskWrite {
+                at,
+                disk,
+                start_sector,
+                sectors,
+            } => hash_disk_io(hasher, TAG_DISK_WRITE, *at, *disk, *start_sector, *sectors),
+            TraceEvent::DiskFsync { at, disk, ok } => {
+                hasher.write(&[TAG_DISK_FSYNC]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(disk.as_u64());
+                hasher.write(&[u8::from(*ok)]);
+            }
+            TraceEvent::DiskCrash {
+                at,
+                disk,
+                persisted_sectors,
+                lost_sectors,
+                torn_byte,
+            } => {
+                hasher.write(&[TAG_DISK_CRASH]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(disk.as_u64());
+                hasher.write_u64(*persisted_sectors);
+                hasher.write_u64(*lost_sectors);
+                match torn_byte {
+                    None => hasher.write(&[0]),
+                    Some(offset) => {
+                        hasher.write(&[1]);
+                        hasher.write_u64(*offset as u64);
+                    }
+                }
+            }
+            TraceEvent::DiskError { at, disk, sector } => {
+                hasher.write(&[TAG_DISK_ERROR]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(disk.as_u64());
+                hasher.write_u64(*sector);
+            }
+            TraceEvent::DiskCorrupt {
+                at,
+                disk,
+                sector,
+                byte_offset,
+                bit,
+            } => {
+                hasher.write(&[TAG_DISK_CORRUPT]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(disk.as_u64());
+                hasher.write_u64(*sector);
+                hasher.write_u64(*byte_offset as u64);
+                hasher.write(&[*bit]);
+            }
         }
     }
+}
+
+fn hash_net_packet(hasher: &mut Fnv64, tag: u8, at: Instant, from: NodeId, to: NodeId, seq: u64) {
+    hasher.write(&[tag]);
+    hasher.write_u64(at.as_nanos());
+    hasher.write_u64(from.as_u64());
+    hasher.write_u64(to.as_u64());
+    hasher.write_u64(seq);
+}
+
+fn hash_disk_io(
+    hasher: &mut Fnv64,
+    tag: u8,
+    at: Instant,
+    disk: DiskId,
+    start_sector: u64,
+    sectors: u64,
+) {
+    hasher.write(&[tag]);
+    hasher.write_u64(at.as_nanos());
+    hasher.write_u64(disk.as_u64());
+    hasher.write_u64(start_sector);
+    hasher.write_u64(sectors);
 }
 
 fn hash_task_event(hasher: &mut Fnv64, tag: u8, at: Instant, task: TaskId) {
@@ -132,6 +371,66 @@ impl fmt::Display for TraceEvent {
                 Some(task) => write!(f, "[{at}] {task}: {message}"),
                 None => write!(f, "[{at}] {message}"),
             },
+            TraceEvent::NetSend { at, from, to, seq } => {
+                write!(f, "[{at}] net send #{seq} {from} -> {to}")
+            }
+            TraceEvent::NetDeliver { at, from, to, seq } => {
+                write!(f, "[{at}] net deliver #{seq} {from} -> {to}")
+            }
+            TraceEvent::NetDrop {
+                at,
+                from,
+                to,
+                seq,
+                reason,
+            } => write!(f, "[{at}] net drop #{seq} {from} -> {to} ({reason})"),
+            TraceEvent::NetPartition { at, detail } => write!(f, "[{at}] net {detail}"),
+            TraceEvent::NetHeal { at } => write!(f, "[{at}] net heal"),
+            TraceEvent::DiskRead {
+                at,
+                disk,
+                start_sector,
+                sectors,
+            } => write!(f, "[{at}] {disk} read {start_sector}+{sectors}"),
+            TraceEvent::DiskWrite {
+                at,
+                disk,
+                start_sector,
+                sectors,
+            } => write!(f, "[{at}] {disk} write {start_sector}+{sectors}"),
+            TraceEvent::DiskFsync { at, disk, ok } => {
+                let status = if *ok { "ok" } else { "failed" };
+                write!(f, "[{at}] {disk} fsync ({status})")
+            }
+            TraceEvent::DiskCrash {
+                at,
+                disk,
+                persisted_sectors,
+                lost_sectors,
+                torn_byte,
+            } => match torn_byte {
+                Some(offset) => write!(
+                    f,
+                    "[{at}] {disk} crash (persisted={persisted_sectors}, lost={lost_sectors}, torn_byte={offset})"
+                ),
+                None => write!(
+                    f,
+                    "[{at}] {disk} crash (persisted={persisted_sectors}, lost={lost_sectors})"
+                ),
+            },
+            TraceEvent::DiskError { at, disk, sector } => {
+                write!(f, "[{at}] {disk} read error at sector {sector}")
+            }
+            TraceEvent::DiskCorrupt {
+                at,
+                disk,
+                sector,
+                byte_offset,
+                bit,
+            } => write!(
+                f,
+                "[{at}] {disk} corrupt sector {sector} byte {byte_offset} bit {bit}"
+            ),
         }
     }
 }

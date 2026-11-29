@@ -159,3 +159,20 @@ Format: **Context**, then **Decision**, then **Consequences**.
   after `Sim::block_on` has returned.
 - **Consequences:** The foreign-thread waker guard stays tested under `-D warnings`
   without weakening `clippy.toml` for the library or simulated workloads.
+
+## ADR-015: Subsystem RNG streams on `Inner` and generation-guarded disk operations
+
+- **Status:** Accepted (M2, M3)
+- **Context:** Network and disk simulations need independent RNG streams
+  (`"net"` and `"disk"`) so their fault draws never shift `"scheduler"` or
+  `"user"` draws, even when multiple `Disk` or `Network` instances exist. In
+  addition, disk power loss (`crash()`) can happen while `read`/`write`/`fsync`
+  futures are suspended on latency timers.
+- **Decision:** Store `net_rng` and `disk_rng` (derived via `DetRng::for_stream`)
+  on `runtime::Inner` alongside `scheduler_rng` and `user_rng`. Give `Disk` a
+  monotonic `generation` counter incremented by `crash()` so in-flight I/O
+  observing a generation mismatch returns `Err(DiskError::Crashed)` without
+  mutating post-crash state.
+- **Consequences:** Existing M1 traces (including `tests/golden.rs`) remain
+  bit-for-bit identical, multiple disks/networks share deterministic subsystem
+  streams in operation order, and concurrent crash/I/O races are safe and explicit.

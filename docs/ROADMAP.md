@@ -9,8 +9,8 @@ Status: ✅ done · 🚧 in progress · 📋 planned
 |---|---|---|
 | M0 | Foundations: repo, conventions, docs, lint guards | ✅ |
 | M1 | Deterministic core: executor, virtual clock, seeded RNG, trace, harness | ✅ |
-| M2 | Simulated network: delay, drop, duplicate, reorder, partition | 📋 |
-| M3 | Simulated disk: torn writes, fsync failure, crash loss, corruption | 📋 |
+| M2 | Simulated network: delay, drop, duplicate, reorder, partition | ✅ |
+| M3 | Simulated disk: torn writes, fsync failure, crash loss, corruption | ✅ |
 | M4 | Nodes and lifecycle: crash/restart, clock skew, buggify | 📋 |
 | M5 | Checking harness: seed sweeps, swarm testing, invariants, liveness | 📋 |
 | M6 | Reference system: replicated KV that finds real (planted) bugs | 📋 |
@@ -51,23 +51,27 @@ No wall-clock time or threads anywhere (clippy-enforced).
 
 ## M2: Simulated network
 
-- `NodeId`, `Network`, `Endpoint<M>` with `send` / `recv`. Messages are typed
-  (`M: Clone + 'static`). There is no serialisation in the simulator.
-- `NetConfig`: latency distribution (min, max, tail probability), drop, duplicate,
-  per-link FIFO toggle (off gives reordering)
-- Partitions: `partition(set_a, set_b)`, `isolate(node)`, `heal()`, and a random
-  partition/heal schedule
-- Trace events for send, deliver, and drop. Determinism tests and seed sweep.
+- [x] `NodeId`, `Network`, `Endpoint<M>`, `NetSender<M>` with `send` / `recv`.
+      Messages are typed (`M: Clone + 'static`). There is no serialisation in
+      the simulator.
+- [x] `NetConfig`: latency distribution (min, max, tail probability), drop,
+      duplicate, per-link FIFO toggle (off gives reordering)
+- [x] Partitions: `partition(set_a, set_b)`, `isolate(node)`, `heal()`, and a
+      random `PartitionSchedule`
+- [x] Trace events for send, deliver, drop, partition, and heal. Determinism
+      tests and seed sweep.
 - **Exit:** a ping-pong and a broadcast workload run under every fault type.
   Message counts and the trace replay from seed.
 
 ## M3: Simulated disk
 
-- `Disk` per node: sector-addressed `read`, `write`, `fsync`. Volatile cache
-  plus durable image.
-- Faults: fsync failure, torn writes on crash (prefix/subset of sectors),
-  lost unsynced writes, read errors, latent bit-flip corruption, op latency
-- `crash()` on the disk resolves the volatile cache through the fault model
+- [x] `Disk` (`DiskId`) per node: sector-addressed `read`, `write`, `fsync`.
+      Volatile cache plus durable image.
+- [x] Faults: fsync failure, torn writes on crash (shuffled prefix of sectors +
+      partial-sector byte tearing), lost unsynced writes, read errors, latent
+      bit-flip corruption, op latency
+- [x] `crash()` on the disk resolves the volatile cache through the fault model
+      and fails in-flight ops with `DiskError::Crashed`
 - **Exit:** a write-ahead-log workload detects torn and lost writes via
   checksums, under seed sweep.
 

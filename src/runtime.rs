@@ -259,6 +259,8 @@ struct Inner {
     poisoned: Cell<bool>,
     scheduler_rng: RefCell<DetRng>,
     user_rng: RefCell<DetRng>,
+    net_rng: RefCell<DetRng>,
+    disk_rng: RefCell<DetRng>,
     tasks: RefCell<BTreeMap<TaskId, Task>>,
     ready: ReadyQueue,
     timers: RefCell<Timers>,
@@ -399,6 +401,28 @@ impl Handle {
         f(&mut rng)
     }
 
+    pub(crate) fn with_net_rng<R>(&self, f: impl FnOnce(&mut DetRng) -> R) -> R {
+        let mut rng = self
+            .inner
+            .net_rng
+            .try_borrow_mut()
+            .expect("clockwork: net RNG borrowed re-entrantly");
+        f(&mut rng)
+    }
+
+    pub(crate) fn with_disk_rng<R>(&self, f: impl FnOnce(&mut DetRng) -> R) -> R {
+        let mut rng = self
+            .inner
+            .disk_rng
+            .try_borrow_mut()
+            .expect("clockwork: disk RNG borrowed re-entrantly");
+        f(&mut rng)
+    }
+
+    pub(crate) fn record_event(&self, event: TraceEvent) {
+        self.inner.trace.borrow_mut().push(event);
+    }
+
     /// An independent RNG stream for `label`, derived from the seed. The same
     /// label always gives the same stream, so use distinct labels per
     /// component (for example `"node-3"`).
@@ -473,6 +497,8 @@ impl Sim {
             poisoned: Cell::new(false),
             scheduler_rng: RefCell::new(DetRng::for_stream(config.seed, "scheduler")),
             user_rng: RefCell::new(DetRng::for_stream(config.seed, "user")),
+            net_rng: RefCell::new(DetRng::for_stream(config.seed, "net")),
+            disk_rng: RefCell::new(DetRng::for_stream(config.seed, "disk")),
             tasks: RefCell::new(BTreeMap::new()),
             ready: Arc::new(Mutex::new(VecDeque::new())),
             timers: RefCell::new(Timers::default()),
