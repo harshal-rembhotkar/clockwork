@@ -94,4 +94,9 @@ time cargo run --release --example bench
 
 ## License
 
-Dual-licensed under MIT or Apache-2.0.
+Dual-licensed under either of:
+
+- [MIT License](LICENSE-MIT)
+- [Apache License, Version 2.0](LICENSE-APACHE)
+
+at your option.
