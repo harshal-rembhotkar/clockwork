@@ -176,3 +176,19 @@ Format: **Context**, then **Decision**, then **Consequences**.
 - **Consequences:** Existing M1 traces (including `tests/golden.rs`) remain
   bit-for-bit identical, multiple disks/networks share deterministic subsystem
   streams in operation order, and concurrent crash/I/O races are safe and explicit.
+
+## ADR-016: Detached simulator-internal tasks and per-node inbox generations
+
+- **Status:** Accepted (M4)
+- **Context:** In M4 every task spawned inside a node inherits that node's
+  `NodeId` so `Cluster::kill` aborts all of its tasks. However, `NetSender::send`
+  is called from inside a node and spawns an async packet-delivery task. If that
+  delivery task inherited the sender's `NodeId`, killing the sender would cancel
+  packets already on the wire; conversely, restarting a killed receiver with the
+  same `NodeId` must not receive stale pre-crash packets.
+- **Decision:** Spawn network delivery tasks via `Handle::spawn_detached_system`
+  (`node = None`), and track a monotonic per-node inbox generation in `Network`
+  so packets addressed to an earlier generation are dropped on arrival.
+- **Consequences:** In-flight packets from a killed sender remain on the wire
+  realistically, while in-flight packets to a killed receiver are reliably
+  dropped even if the receiver restarts quickly.

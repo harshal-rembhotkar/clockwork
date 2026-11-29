@@ -43,10 +43,15 @@
 //! that execution. [`harness::check_determinism`] runs a scenario twice and
 //! pinpoints the first event where the runs diverge.
 
+pub mod buggify;
 pub mod disk;
 pub mod harness;
+pub mod kv;
+pub mod linearizability;
 pub mod net;
+pub mod node;
 pub mod rng;
+pub mod shrink;
 pub mod sync;
 pub mod time;
 pub mod trace;

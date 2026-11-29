@@ -211,14 +211,15 @@ pub struct NetStats {
     pub duplicated: u64,
 }
 
-type FifoQueue<M> = VecDeque<(Instant, u64, M)>;
+type FifoQueue<M> = VecDeque<(Instant, u64, u64, M)>;
 
 struct NetworkState<M> {
     handle: Handle,
     config: NetConfig,
     next_node_id: u64,
     next_seq: u64,
-    inboxes: BTreeMap<NodeId, mpsc::Sender<(NodeId, M)>>,
+    inboxes: BTreeMap<NodeId, (u64, mpsc::Sender<(NodeId, M)>)>,
+    node_generations: BTreeMap<NodeId, u64>,
     isolated: BTreeSet<NodeId>,
     blocked_links: BTreeSet<(NodeId, NodeId)>,
     last_deliver_at: BTreeMap<(NodeId, NodeId), Instant>,
@@ -335,6 +336,7 @@ impl<M: Clone + 'static> Network<M> {
             next_node_id: 0,
             next_seq: 0,
             inboxes: BTreeMap::new(),
+            node_generations: BTreeMap::new(),
             isolated: BTreeSet::new(),
             blocked_links: BTreeSet::new(),
             last_deliver_at: BTreeMap::new(),
@@ -371,7 +373,13 @@ impl<M: Clone + 'static> Network<M> {
                 !state.inboxes.contains_key(&id),
                 "clockwork: {id} is already registered on this Network"
             );
-            state.inboxes.insert(id, tx);
+            let generation = state
+                .node_generations
+                .entry(id)
+                .and_modify(|g| *g += 1)
+                .or_insert(1);
+            let generation = *generation;
+            state.inboxes.insert(id, (generation, tx));
             if id.0 >= state.next_node_id {
                 state.next_node_id = id.0 + 1;
             }
@@ -401,11 +409,19 @@ impl<M: Clone + 'static> Network<M> {
     }
 
     /// Removes `id` from the routing table. In-flight deliveries to `id` will
-    /// be dropped as [`DropReason::NoRoute`].
+    /// be dropped as [`DropReason::NoRoute`]. Returns `true` if `id` was
+    /// registered.
     pub fn unregister(&self, id: NodeId) -> bool {
-        let removed = self.state.borrow_mut().inboxes.remove(&id);
+        let removed = {
+            let mut state = self.state.borrow_mut();
+            let removed = state.inboxes.remove(&id);
+            state.fifo_queues.retain(|&(_, to), _| to != id);
+            state.last_deliver_at.retain(|&(_, to), _| to != id);
+            removed
+        };
+        let existed = removed.is_some();
         drop(removed);
-        true
+        existed
     }
 
     /// All registered node ids in deterministic ascending order.
@@ -497,7 +513,7 @@ impl<M: Clone + 'static> NetSender<M> {
     /// Sends `message` to `to` through the simulated fault and latency model.
     pub fn send(&self, to: NodeId, message: M) {
         let from = self.from;
-        let (fifo, deliveries): (bool, Vec<(Instant, u64)>) = {
+        let (fifo, target_gen, deliveries): (bool, u64, Vec<(Instant, u64)>) = {
             let mut state = self.state.borrow_mut();
             let now = state.handle.now();
             let seq = state.next_seq;
@@ -510,7 +526,7 @@ impl<M: Clone + 'static> NetSender<M> {
                 seq,
             });
 
-            if !state.inboxes.contains_key(&to) {
+            let Some(&(target_gen, _)) = state.inboxes.get(&to) else {
                 state.stats.dropped_no_route += 1;
                 state.handle.record_event(TraceEvent::NetDrop {
                     at: now,
@@ -520,7 +536,7 @@ impl<M: Clone + 'static> NetSender<M> {
                     reason: DropReason::NoRoute,
                 });
                 return;
-            }
+            };
             if state.is_partitioned(from, to) {
                 state.stats.dropped_partition += 1;
                 state.handle.record_event(TraceEvent::NetDrop {
@@ -574,27 +590,28 @@ impl<M: Clone + 'static> NetSender<M> {
                     state.fifo_queues.entry((from, to)).or_default().push_back((
                         deliver_at,
                         seq,
+                        target_gen,
                         message.clone(),
                     ));
                 }
                 out.push((deliver_at, seq));
             }
-            (fifo, out)
+            (fifo, target_gen, out)
         };
 
         let handle = self.state.borrow().handle.clone();
         for (deliver_at, seq) in deliveries {
             let state_rc = Rc::clone(&self.state);
             if fifo {
-                handle.spawn(async move {
+                handle.spawn_detached_system(async move {
                     time::sleep_until(deliver_at).await;
                     deliver_fifo_due(state_rc, from, to);
                 });
             } else {
                 let payload = message.clone();
-                handle.spawn(async move {
+                handle.spawn_detached_system(async move {
                     time::sleep_until(deliver_at).await;
-                    deliver_packet(state_rc, from, to, seq, payload);
+                    deliver_packet(state_rc, from, to, seq, target_gen, payload);
                 });
             }
         }
@@ -613,22 +630,22 @@ fn deliver_fifo_due<M: Clone + 'static>(
             return;
         };
         let mut drained = Vec::new();
-        while let Some((due_at, _, _)) = queue.front() {
+        while let Some((due_at, _, _, _)) = queue.front() {
             if *due_at > now {
                 break;
             }
-            let (_, seq, payload) = queue
+            let (_, seq, target_gen, payload) = queue
                 .pop_front()
                 .expect("clockwork: fifo queue non-empty after front()");
-            drained.push((seq, payload));
+            drained.push((seq, target_gen, payload));
         }
         if queue.is_empty() {
             state.fifo_queues.remove(&(from, to));
         }
         drained
     };
-    for (seq, payload) in due {
-        deliver_packet(Rc::clone(&state_rc), from, to, seq, payload);
+    for (seq, target_gen, payload) in due {
+        deliver_packet(Rc::clone(&state_rc), from, to, seq, target_gen, payload);
     }
 }
 
@@ -637,33 +654,52 @@ fn deliver_packet<M: Clone + 'static>(
     from: NodeId,
     to: NodeId,
     seq: u64,
+    target_gen: u64,
     payload: M,
 ) {
+    let inbox = {
+        let mut state = state_rc.borrow_mut();
+        let now = state.handle.now();
+        if state.is_partitioned(from, to) {
+            state.stats.dropped_partition += 1;
+            state.handle.record_event(TraceEvent::NetDrop {
+                at: now,
+                from,
+                to,
+                seq,
+                reason: DropReason::Partition,
+            });
+            return;
+        }
+        let Some((current_gen, inbox)) = state.inboxes.get(&to) else {
+            state.stats.dropped_no_route += 1;
+            state.handle.record_event(TraceEvent::NetDrop {
+                at: now,
+                from,
+                to,
+                seq,
+                reason: DropReason::NoRoute,
+            });
+            return;
+        };
+        if *current_gen != target_gen {
+            state.stats.dropped_no_route += 1;
+            state.handle.record_event(TraceEvent::NetDrop {
+                at: now,
+                from,
+                to,
+                seq,
+                reason: DropReason::NoRoute,
+            });
+            return;
+        }
+        inbox.clone()
+    };
+
+    let sent_ok = inbox.send((from, payload)).is_ok();
     let mut state = state_rc.borrow_mut();
     let now = state.handle.now();
-    if state.is_partitioned(from, to) {
-        state.stats.dropped_partition += 1;
-        state.handle.record_event(TraceEvent::NetDrop {
-            at: now,
-            from,
-            to,
-            seq,
-            reason: DropReason::Partition,
-        });
-        return;
-    }
-    let Some(inbox) = state.inboxes.get(&to).cloned() else {
-        state.stats.dropped_no_route += 1;
-        state.handle.record_event(TraceEvent::NetDrop {
-            at: now,
-            from,
-            to,
-            seq,
-            reason: DropReason::NoRoute,
-        });
-        return;
-    };
-    if inbox.send((from, payload)).is_err() {
+    if !sent_ok {
         state.stats.dropped_closed += 1;
         state.handle.record_event(TraceEvent::NetDrop {
             at: now,

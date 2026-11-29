@@ -19,8 +19,10 @@ use std::task::{Context, Poll, Waker};
 use std::thread::{self, ThreadId};
 use std::time::Duration;
 
+use crate::buggify::{BuggifyReport, BuggifyState, DEFAULT_ENABLE_PROBABILITY};
 use crate::context;
 use crate::harness::SEED_ENV;
+use crate::net::NodeId;
 use crate::rng::DetRng;
 use crate::task::{Cancel, JoinHandle, JoinState, ReadyQueue, TaskId, TaskWaker};
 use crate::time::{Instant, Sleep};
@@ -170,6 +172,7 @@ struct Task {
     waker: Waker,
     wake_state: Arc<TaskWaker>,
     join: Rc<dyn Cancel>,
+    node: Option<NodeId>,
 }
 
 /// Identifies a registered timer.
@@ -255,12 +258,15 @@ struct Inner {
     steps: Cell<u64>,
     next_task_id: Cell<u64>,
     current_task: Cell<Option<TaskId>>,
+    current_node: Cell<Option<NodeId>>,
     /// Set while a task is polled. If a poll unwinds, it stays set (ADR-007).
     poisoned: Cell<bool>,
     scheduler_rng: RefCell<DetRng>,
     user_rng: RefCell<DetRng>,
     net_rng: RefCell<DetRng>,
     disk_rng: RefCell<DetRng>,
+    buggify_rng: RefCell<DetRng>,
+    buggify: RefCell<BuggifyState>,
     tasks: RefCell<BTreeMap<TaskId, Task>>,
     ready: ReadyQueue,
     timers: RefCell<Timers>,
@@ -307,6 +313,11 @@ impl Handle {
         self.inner.current_task.get()
     }
 
+    /// The [`NodeId`] owning the currently polled task, if any.
+    pub fn current_node(&self) -> Option<NodeId> {
+        self.inner.current_node.get()
+    }
+
     /// Number of tasks that have neither completed nor been aborted.
     pub fn live_tasks(&self) -> usize {
         self.inner.tasks.borrow().len()
@@ -317,8 +328,37 @@ impl Handle {
         self.inner.timers.borrow().entries.len()
     }
 
-    /// Spawns a task. See [`crate::spawn`].
+    /// Spawns a task. See [`crate::spawn`]. Inherits the current task's
+    /// [`NodeId`] when spawned from inside a node.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + 'static,
+        F::Output: 'static,
+    {
+        self.spawn_with_node(self.inner.current_node.get(), future)
+    }
+
+    /// Spawns a task explicitly tagged with `node`.
+    pub fn spawn_on_node<F>(&self, node: NodeId, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + 'static,
+        F::Output: 'static,
+    {
+        self.spawn_with_node(Some(node), future)
+    }
+
+    /// Spawns a simulator-internal task (such as packet delivery) that is NOT
+    /// owned by the calling node so killing the sender does not abort in-flight
+    /// network delivery tasks.
+    pub(crate) fn spawn_detached_system<F>(&self, future: F) -> JoinHandle<F::Output>
+    where
+        F: Future + 'static,
+        F::Output: 'static,
+    {
+        self.spawn_with_node(None, future)
+    }
+
+    fn spawn_with_node<F>(&self, node: Option<NodeId>, future: F) -> JoinHandle<F::Output>
     where
         F: Future + 'static,
         F::Output: 'static,
@@ -344,6 +384,7 @@ impl Handle {
                 waker: waker.clone(),
                 wake_state,
                 join,
+                node,
             },
         );
         inner.trace.borrow_mut().push(TraceEvent::Spawn {
@@ -353,6 +394,25 @@ impl Handle {
         });
         waker.wake();
         JoinHandle::new(task, state, self.clone())
+    }
+
+    /// Aborts all live tasks tagged with `node` in deterministic [`TaskId`]
+    /// order. Returns the number of tasks aborted.
+    pub fn abort_node_tasks(&self, node: NodeId) -> usize {
+        let task_ids: Vec<TaskId> = self
+            .inner
+            .tasks
+            .borrow()
+            .iter()
+            .filter_map(|(&id, t)| (t.node == Some(node)).then_some(id))
+            .collect();
+        let mut count = 0;
+        for id in task_ids {
+            if self.abort(id) {
+                count += 1;
+            }
+        }
+        count
     }
 
     /// Aborts `task`, dropping its future. Returns `false` if it was not live.
@@ -421,6 +481,32 @@ impl Handle {
 
     pub(crate) fn record_event(&self, event: TraceEvent) {
         self.inner.trace.borrow_mut().push(event);
+    }
+
+    pub(crate) fn buggify_check(&self, site: &str, fire_probability: f64) -> bool {
+        let fired = {
+            let mut rng = self
+                .inner
+                .buggify_rng
+                .try_borrow_mut()
+                .expect("clockwork: buggify RNG borrowed re-entrantly");
+            self.inner
+                .buggify
+                .borrow_mut()
+                .evaluate(&mut rng, site, fire_probability)
+        };
+        if fired {
+            self.record_event(TraceEvent::Buggify {
+                at: self.now(),
+                site: site.to_owned(),
+            });
+        }
+        fired
+    }
+
+    /// Returns fault-point coverage statistics for this simulation so far.
+    pub fn buggify_report(&self) -> BuggifyReport {
+        self.inner.buggify.borrow().report()
     }
 
     /// An independent RNG stream for `label`, derived from the seed. The same
@@ -494,11 +580,14 @@ impl Sim {
             steps: Cell::new(0),
             next_task_id: Cell::new(0),
             current_task: Cell::new(None),
+            current_node: Cell::new(None),
             poisoned: Cell::new(false),
             scheduler_rng: RefCell::new(DetRng::for_stream(config.seed, "scheduler")),
             user_rng: RefCell::new(DetRng::for_stream(config.seed, "user")),
             net_rng: RefCell::new(DetRng::for_stream(config.seed, "net")),
             disk_rng: RefCell::new(DetRng::for_stream(config.seed, "disk")),
+            buggify_rng: RefCell::new(DetRng::for_stream(config.seed, "buggify")),
+            buggify: RefCell::new(BuggifyState::new(DEFAULT_ENABLE_PROBABILITY)),
             tasks: RefCell::new(BTreeMap::new()),
             ready: Arc::new(Mutex::new(VecDeque::new())),
             timers: RefCell::new(Timers::default()),
@@ -551,6 +640,11 @@ impl Sim {
     /// The recorded events, or `None` unless [`Config::record_trace`] is set.
     pub fn trace_events(&self) -> Option<Vec<crate::trace::TraceEvent>> {
         self.handle.inner.trace.borrow().events().map(<[_]>::to_vec)
+    }
+
+    /// Fault-point coverage statistics for this simulation.
+    pub fn buggify_report(&self) -> BuggifyReport {
+        self.handle.buggify_report()
     }
 
     /// Whether a task panicked during an earlier run (ADR-007).
@@ -663,7 +757,7 @@ impl Sim {
         inner.steps.set(steps);
 
         // Take the future out so the task can spawn/abort/record during its poll.
-        let (mut future, waker) = {
+        let (mut future, waker, node) = {
             let mut tasks = inner.tasks.borrow_mut();
             let entry = tasks
                 .get_mut(&task)
@@ -673,7 +767,7 @@ impl Sim {
                 .future
                 .take()
                 .expect("clockwork: a task's future is present whenever it is not being polled");
-            (future, entry.waker.clone())
+            (future, entry.waker.clone(), entry.node)
         };
         inner.trace.borrow_mut().push(TraceEvent::Poll {
             at: self.now(),
@@ -681,9 +775,11 @@ impl Sim {
         });
 
         inner.current_task.set(Some(task));
+        inner.current_node.set(node);
         inner.poisoned.set(true);
         let poll = future.as_mut().poll(&mut Context::from_waker(&waker));
         inner.poisoned.set(false);
+        inner.current_node.set(None);
         inner.current_task.set(None);
 
         match poll {

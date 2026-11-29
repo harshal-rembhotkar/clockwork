@@ -7,6 +7,9 @@
 //! where two runs of the same seed stopped agreeing.
 
 use std::fmt;
+use std::fs;
+use std::io::{self, Write};
+use std::path::Path;
 
 use crate::context;
 use crate::disk::DiskId;
@@ -177,6 +180,36 @@ pub enum TraceEvent {
         /// Bit index (`0..8`) flipped.
         bit: u8,
     },
+    /// A node started for the first time.
+    NodeStart {
+        /// Virtual time of start.
+        at: Instant,
+        /// Started node.
+        node: NodeId,
+    },
+    /// A node was killed (tasks aborted, network unregistered, disk crashed).
+    NodeKill {
+        /// Virtual time of kill.
+        at: Instant,
+        /// Killed node.
+        node: NodeId,
+        /// Number of tasks aborted.
+        aborted_tasks: u64,
+    },
+    /// A previously killed node restarted.
+    NodeRestart {
+        /// Virtual time of restart.
+        at: Instant,
+        /// Restarted node.
+        node: NodeId,
+    },
+    /// A `buggify!()` fault point fired.
+    Buggify {
+        /// Virtual time when it fired.
+        at: Instant,
+        /// Fault-point site identifier.
+        site: String,
+    },
 }
 
 const TAG_SPAWN: u8 = 1;
@@ -196,6 +229,10 @@ const TAG_DISK_FSYNC: u8 = 14;
 const TAG_DISK_CRASH: u8 = 15;
 const TAG_DISK_ERROR: u8 = 16;
 const TAG_DISK_CORRUPT: u8 = 17;
+const TAG_NODE_START: u8 = 18;
+const TAG_NODE_KILL: u8 = 19;
+const TAG_NODE_RESTART: u8 = 20;
+const TAG_BUGGIFY: u8 = 21;
 
 impl TraceEvent {
     fn hash_into(&self, hasher: &mut Fnv64) {
@@ -304,6 +341,32 @@ impl TraceEvent {
                 hasher.write_u64(*sector);
                 hasher.write_u64(*byte_offset as u64);
                 hasher.write(&[*bit]);
+            }
+            TraceEvent::NodeStart { at, node } => {
+                hasher.write(&[TAG_NODE_START]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(node.as_u64());
+            }
+            TraceEvent::NodeKill {
+                at,
+                node,
+                aborted_tasks,
+            } => {
+                hasher.write(&[TAG_NODE_KILL]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(node.as_u64());
+                hasher.write_u64(*aborted_tasks);
+            }
+            TraceEvent::NodeRestart { at, node } => {
+                hasher.write(&[TAG_NODE_RESTART]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(node.as_u64());
+            }
+            TraceEvent::Buggify { at, site } => {
+                hasher.write(&[TAG_BUGGIFY]);
+                hasher.write_u64(at.as_nanos());
+                hasher.write_u64(site.len() as u64);
+                hasher.write(site.as_bytes());
             }
         }
     }
@@ -431,6 +494,14 @@ impl fmt::Display for TraceEvent {
                 f,
                 "[{at}] {disk} corrupt sector {sector} byte {byte_offset} bit {bit}"
             ),
+            TraceEvent::NodeStart { at, node } => write!(f, "[{at}] {node} start"),
+            TraceEvent::NodeKill {
+                at,
+                node,
+                aborted_tasks,
+            } => write!(f, "[{at}] {node} kill (aborted={aborted_tasks})"),
+            TraceEvent::NodeRestart { at, node } => write!(f, "[{at}] {node} restart"),
+            TraceEvent::Buggify { at, site } => write!(f, "[{at}] buggify {site}"),
         }
     }
 }
@@ -590,6 +661,62 @@ pub fn first_divergence(left: &[TraceEvent], right: &[TraceEvent]) -> Option<Div
         left: left.get(index).cloned(),
         right: right.get(index).cloned(),
     })
+}
+
+/// First line-level difference between two dumped trace files.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TraceLineDivergence {
+    /// 1-based line number of the first divergence.
+    pub line: usize,
+    /// Line from the first trace file, or `None` at EOF.
+    pub left: Option<String>,
+    /// Line from the second trace file, or `None` at EOF.
+    pub right: Option<String>,
+}
+
+impl fmt::Display for TraceLineDivergence {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let l = self.left.as_deref().unwrap_or("<eof>");
+        let r = self.right.as_deref().unwrap_or("<eof>");
+        write!(
+            f,
+            "trace files diverge at line {}:\n  left:  {l}\n  right: {r}",
+            self.line
+        )
+    }
+}
+
+/// Writes formatted trace events to `path`, one event per line.
+///
+/// Use only outside simulated code (e.g. from test harnesses or CLI tooling).
+pub fn write_trace_file(path: &Path, events: &[TraceEvent]) -> io::Result<()> {
+    let mut file = fs::File::create(path)?;
+    for event in events {
+        writeln!(file, "{event}")?;
+    }
+    Ok(())
+}
+
+/// Compares two trace files created by [`write_trace_file`], returning the
+/// first divergent line or `None` if identical.
+pub fn diff_trace_files(left: &Path, right: &Path) -> io::Result<Option<TraceLineDivergence>> {
+    let a = fs::read_to_string(left)?;
+    let b = fs::read_to_string(right)?;
+    let lines_a: Vec<&str> = a.lines().collect();
+    let lines_b: Vec<&str> = b.lines().collect();
+    let max_len = lines_a.len().max(lines_b.len());
+    for i in 0..max_len {
+        let la = lines_a.get(i).copied();
+        let lb = lines_b.get(i).copied();
+        if la != lb {
+            return Ok(Some(TraceLineDivergence {
+                line: i + 1,
+                left: la.map(str::to_owned),
+                right: lb.map(str::to_owned),
+            }));
+        }
+    }
+    Ok(None)
 }
 
 #[cfg(test)]

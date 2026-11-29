@@ -11,7 +11,7 @@ the seed is the complete bug report.
 
 ```mermaid
 flowchart TD
-    W["Workload and invariants (user test code)"] --> N["Nodes and lifecycle: crash, restart 📋 M4"]
+    W["Workload and invariants (user test code + KV ✅ M6)"] --> N["Nodes and lifecycle: crash, restart, clock skew, buggify ✅ M4"]
     N --> NET["Simulated network ✅ M2"]
     N --> DISK["Simulated disk ✅ M3"]
     NET --> CORE
@@ -41,7 +41,13 @@ RNG stream. This keeps the core small and makes every fault replayable for free.
 | `sync.rs` | Single-threaded `oneshot` and unbounded `mpsc` channels. |
 | `net.rs` | `NodeId`, `Network`, `Endpoint`, `NetSender`, `NetConfig`, `PartitionSchedule` (M2). |
 | `disk.rs` | `DiskId`, `Disk`, `DiskConfig`, `DiskError`, volatile cache vs durable sectors (M3). |
-| `harness.rs` | `check_seeds`, `check_determinism`, `CLOCKWORK_SEED` parsing. |
+| `node.rs` | `Cluster`, `NodeConfig`, `NodeContext`, `ClockSkew`, crash/restart lifecycle (M4). |
+| `buggify.rs` | `buggify!()` fault points and `BuggifyReport` fault-point coverage (M4, M7). |
+| `harness.rs` | `check_seeds`, `sweep_seeds`, `check_determinism`, `SwarmProfile`, `liveness_phase`, env seed parsing (M1, M5). |
+| `linearizability.rs` | `History`, `KvOp`, `KvRet`, `check_linearizability` (M5). |
+| `kv.rs` | Reference replicated KV (`KvCluster`, `KvBugConfig`) with planted feature-flagged bugs (M6). |
+| `shrink.rs` | `FaultMask`, `shrink_failure` delta-debugging + binary-search shrinker (M7). |
+| `bin/clockwork-trace.rs` | CLI tool for diffing dumped trace files (M7). |
 | `context.rs` | Thread-local "current simulation" used by the free functions. |
 
 ## The run loop
@@ -104,8 +110,9 @@ Properties that follow from this loop:
 A run is a pure function of `(code, Config)`. To keep it so:
 
 1. **Seeded randomness only.** `DetRng::for_stream(seed, label)` derives
-   independent streams: `"scheduler"`, `"user"`, `"net"`, and `"disk"`.
-   `Handle::fork_rng(label)` gives a component or node its own stream.
+   independent streams: `"scheduler"`, `"user"`, `"net"`, `"disk"`, `"buggify"`,
+   and `"swarm"`. `Handle::fork_rng(label)` gives a component or node its own
+   stream.
 2. **Virtual time only.** `Instant` is nanoseconds since simulation start (u64).
 3. **One thread.** Runtime handles are `!Send`. The thread-local context is set
    only for the duration of `block_on`.

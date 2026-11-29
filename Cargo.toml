@@ -12,6 +12,11 @@ publish = false
 # ADR-010: zero dependencies, including dev-dependencies.
 [dependencies]
 
+[features]
+# Planted bugs for milestone 6 reference KV verification.
+bug-ack-before-fsync = []
+bug-stale-read = []
+
 [lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
