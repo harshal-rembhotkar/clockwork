@@ -1,5 +1,5 @@
 //! Reference replicated key-value store (primary-backup with view fencing and
-//! WAL-backed disk persistence) for milestone 6.
+//! WAL-backed disk persistence).
 //!
 //! Includes two planted bugs controllable via [`KvBugConfig`] or Cargo feature
 //! flags (`bug-ack-before-fsync` and `bug-stale-read`), designed to be caught

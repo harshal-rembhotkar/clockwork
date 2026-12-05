@@ -1,4 +1,4 @@
-//! Integration tests for milestone 6: reference replicated KV with linearizability
+//! Integration tests for the reference replicated KV with linearizability
 //! verification and planted-bug detection.
 
 use std::time::Duration;

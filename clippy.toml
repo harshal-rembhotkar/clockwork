@@ -1,5 +1,5 @@
-# Determinism guards. See CLAUDE.md / AGENTS.md ("never use wall-clock time or real threads")
-# and docs/DECISIONS.md (ADR-002, ADR-008). Do not `#[allow]` these without a new ADR.
+# Compile-time determinism guards: ban wall-clock time, OS threads,
+# OS randomness, and hash-ordered collections across the crate.
 
 disallowed-methods = [
     { path = "std::time::Instant::now", reason = "wall-clock time breaks replay; use clockwork::time::now" },

@@ -250,8 +250,7 @@ where
     report
 }
 
-/// Swarm-testing configuration profile generated deterministically per seed
-/// (milestone 5).
+/// Swarm-testing configuration profile generated deterministically per seed.
 ///
 /// Each seed independently enables/disables fault classes and randomizes their
 /// intensity, increasing bug-finding diversity across seeds.

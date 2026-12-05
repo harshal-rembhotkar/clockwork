@@ -1,4 +1,4 @@
-//! The thread-local "current simulation" (ADR-006).
+//! Thread-local handle to the active simulation on the current OS thread.
 //!
 //! `Sim::block_on` installs its [`Handle`] here for the duration of the call so
 //! that free functions such as [`crate::spawn`] and [`crate::time::sleep`] can

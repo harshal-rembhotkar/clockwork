@@ -1,5 +1,4 @@
-//! FoundationDB-style `buggify!()` fault points and fault-point coverage
-//! reporting (milestones 4 and 7).
+//! Deterministic `buggify!()` fault points and fault-point coverage reporting.
 //!
 //! Each call site is deterministically enabled or disabled once per simulation
 //! seed (drawn from the `"buggify"` RNG stream). When enabled, each evaluation

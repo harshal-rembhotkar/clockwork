@@ -213,6 +213,11 @@ fn step_limit_is_enforced_and_can_resume() {
         }
     ));
     assert_eq!(sim.steps(), 5);
+
+    // Raise step budget and resume cleanly.
+    sim.set_max_steps(Some(20));
+    let out = sim.block_on(async { 42 }).expect("resumed run completes");
+    assert_eq!(out, 42);
 }
 
 #[test]

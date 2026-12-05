@@ -1,4 +1,4 @@
-//! Integration tests for milestone 4: nodes, crash/restart, clock skew, and buggify.
+//! Integration tests for nodes, crash/restart, clock skew, and buggify.
 
 use std::cell::Cell;
 use std::rc::Rc;

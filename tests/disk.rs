@@ -1,4 +1,4 @@
-//! Integration tests for the simulated disk (milestone 3).
+//! Integration tests for the simulated disk.
 
 use std::time::Duration;
 

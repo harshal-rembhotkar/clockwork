@@ -1,4 +1,4 @@
-//! Seeded, reproducible randomness (ADR-001, ADR-005).
+//! Seeded, reproducible randomness.
 //!
 //! [`DetRng`] is xoshiro256\*\*, with its state expanded from a `u64` seed by
 //! [`SplitMix64`]. Both are implemented here and pinned to published test

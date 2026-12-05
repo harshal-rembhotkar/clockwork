@@ -1,4 +1,4 @@
-//! Integration tests for milestone 7: trace dump/diff and failure shrinking.
+//! Integration tests for trace dump/diff and failure shrinking.
 
 use std::env;
 use std::fs;

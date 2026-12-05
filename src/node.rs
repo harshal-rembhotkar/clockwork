@@ -1,5 +1,5 @@
 //! Nodes and process lifecycle: crash, restart, task tagging, and per-node
-//! clock skew/drift (milestone 4).
+//! clock skew/drift.
 //!
 //! A [`Cluster`] manages simulated nodes that each own a [`Disk`], a
 //! [`ClockSkew`], and an [`Endpoint`] on a shared [`Network`]. Every task

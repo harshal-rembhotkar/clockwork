@@ -1,5 +1,4 @@
-//! History recording and linearizability checking for register/KV workloads
-//! (milestone 5).
+//! History recording and linearizability checking for register/KV workloads.
 //!
 //! Records operation invocations and completions on virtual [`Instant`]s, then
 //! checks whether there exists a sequential linearization consistent with
@@ -126,11 +125,15 @@ impl<K, V> History<K, V> {
     ///
     /// # Panics
     ///
-    /// Panics if `id` is invalid or `at < invoked`.
+    /// Panics if `id` is invalid, already completed, or `at < invoked`.
     pub fn complete(&mut self, id: usize, result: KvRet<V>, at: Instant) {
         let seq = self.next_seq;
         self.next_seq += 1;
         let entry = &mut self.entries[id];
+        assert!(
+            entry.completed.is_none(),
+            "clockwork: history entry {id} was already completed"
+        );
         assert!(
             at >= entry.invoked,
             "clockwork: history completion time {at} precedes invocation {}",
@@ -172,13 +175,31 @@ impl fmt::Display for LinearizabilityError {
 
 impl std::error::Error for LinearizabilityError {}
 
+/// Default upper bound on explored search states per key in
+/// [`check_linearizability`].
+pub const DEFAULT_MAX_SEARCH_STATES: usize = 100_000;
+
 /// Checks whether `history` is linearizable with respect to sequential
-/// register/KV semantics.
+/// register/KV semantics using [`DEFAULT_MAX_SEARCH_STATES`] per key.
 ///
 /// Operations on distinct keys are independent and checked separately.
 /// Incomplete operations (`completed == None`) may either take effect at any
 /// point after their invocation or never take effect.
 pub fn check_linearizability<K, V>(history: &History<K, V>) -> Result<(), LinearizabilityError>
+where
+    K: Ord + Clone + fmt::Debug,
+    V: Ord + Clone + fmt::Debug,
+{
+    check_linearizability_with_budget(history, DEFAULT_MAX_SEARCH_STATES)
+}
+
+/// Like [`check_linearizability`], with an explicit per-key state-exploration
+/// budget so heavily concurrent histories fail deterministically rather than
+/// running unboundedly.
+pub fn check_linearizability_with_budget<K, V>(
+    history: &History<K, V>,
+    max_states: usize,
+) -> Result<(), LinearizabilityError>
 where
     K: Ord + Clone + fmt::Debug,
     V: Ord + Clone + fmt::Debug,
@@ -192,16 +213,33 @@ where
     }
 
     for (key, ops) in by_key {
-        if !is_key_linearizable(&ops) {
-            return Err(LinearizabilityError {
-                message: format!(
-                    "history for key {key:?} ({} ops) is not linearizable: {ops:?}",
-                    ops.len()
-                ),
-            });
+        match is_key_linearizable(&ops, max_states) {
+            SearchOutcome::Linearizable => {}
+            SearchOutcome::NotLinearizable => {
+                return Err(LinearizabilityError {
+                    message: format!(
+                        "history for key {key:?} ({} ops) is not linearizable: {ops:?}",
+                        ops.len()
+                    ),
+                });
+            }
+            SearchOutcome::BudgetExhausted => {
+                return Err(LinearizabilityError {
+                    message: format!(
+                        "linearizability search budget ({max_states} states) exhausted for key {key:?} ({} ops)",
+                        ops.len()
+                    ),
+                });
+            }
         }
     }
     Ok(())
+}
+
+enum SearchOutcome {
+    Linearizable,
+    NotLinearizable,
+    BudgetExhausted,
 }
 
 fn apply_op<K, V>(state: &Option<V>, op: &KvOp<K, V>) -> (Option<V>, KvRet<V>)
@@ -222,14 +260,28 @@ where
     }
 }
 
-fn is_key_linearizable<K, V>(ops: &[&HistoryEntry<K, V>]) -> bool
+fn is_key_linearizable<K, V>(ops: &[&HistoryEntry<K, V>], max_states: usize) -> SearchOutcome
 where
     V: Ord + Clone,
 {
     let n = ops.len();
     let mut used = vec![false; n];
     let mut visited: BTreeSet<(Vec<bool>, Option<V>)> = BTreeSet::new();
-    search(ops, &mut used, None, &mut visited)
+    let mut exhausted = false;
+    if search(
+        ops,
+        &mut used,
+        None,
+        &mut visited,
+        max_states,
+        &mut exhausted,
+    ) {
+        SearchOutcome::Linearizable
+    } else if exhausted {
+        SearchOutcome::BudgetExhausted
+    } else {
+        SearchOutcome::NotLinearizable
+    }
 }
 
 fn search<K, V>(
@@ -237,10 +289,15 @@ fn search<K, V>(
     used: &mut Vec<bool>,
     state: Option<V>,
     visited: &mut BTreeSet<(Vec<bool>, Option<V>)>,
+    max_states: usize,
+    exhausted: &mut bool,
 ) -> bool
 where
     V: Ord + Clone,
 {
+    if *exhausted {
+        return false;
+    }
     // Done once every *completed* operation has been linearized.
     let mut min_completed: Option<u64> = None;
     let mut any_remaining_completed = false;
@@ -259,6 +316,10 @@ where
         return true;
     }
 
+    if visited.len() >= max_states {
+        *exhausted = true;
+        return false;
+    }
     let memo_key = (used.clone(), state.clone());
     if !visited.insert(memo_key) {
         return false;
@@ -285,7 +346,7 @@ where
             continue;
         }
         used[i] = true;
-        if search(ops, used, next_state, visited) {
+        if search(ops, used, next_state, visited, max_states, exhausted) {
             return true;
         }
         used[i] = false;

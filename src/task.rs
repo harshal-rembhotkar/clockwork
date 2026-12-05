@@ -32,10 +32,10 @@ impl fmt::Display for TaskId {
     }
 }
 
-/// The shared queue of runnable task ids (ADR-012).
+/// The shared queue of runnable task ids.
 pub(crate) type ReadyQueue = Arc<Mutex<VecDeque<TaskId>>>;
 
-/// Waker state for one task (ADR-012).
+/// Waker state for one task.
 ///
 /// `std::task::Waker` must be `Send + Sync`, hence `Arc`/`Mutex`/`AtomicBool`.
 /// They are never contended, and a wake from any thread other than the
@@ -85,7 +85,7 @@ impl Wake for TaskWaker {
 
 /// Error returned by awaiting a [`JoinHandle`].
 ///
-/// Task panics are not represented here: they fail the whole simulation (ADR-007).
+/// Task panics are not represented here: they unwind and fail the simulation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum JoinError {

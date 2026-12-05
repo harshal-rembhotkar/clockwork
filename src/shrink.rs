@@ -1,5 +1,5 @@
 //! Failure shrinking: minimise the fault schedule and step budget needed to
-//! reproduce a failing seed (milestone 7).
+//! reproduce a failing seed.
 
 use crate::disk::DiskConfig;
 use crate::net::NetConfig;

@@ -1,5 +1,4 @@
-//! The execution trace: a running fingerprint of everything the scheduler did
-//! (ADR-009).
+//! Execution trace recording, FNV-1a fingerprinting, and divergence diffing.
 //!
 //! Every spawn, poll, completion, abort, clock advance, and user [`record`]
 //! updates a 64-bit FNV-1a hash. With `Config::record_trace` the full event

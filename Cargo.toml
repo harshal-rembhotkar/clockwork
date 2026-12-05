@@ -7,13 +7,13 @@ description = "Deterministic simulation testing for Rust: seeded executor, virtu
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/harshal-rembhotkar/clockwork"
-publish = false
+keywords = ["simulation", "deterministic", "testing", "distributed-systems", "async"]
+categories = ["development-tools::testing", "simulation", "asynchronous"]
 
-# ADR-010: zero dependencies, including dev-dependencies.
 [dependencies]
 
 [features]
-# Planted bugs for milestone 6 reference KV verification.
+# Fault-injection toggles for the reference replicated KV test suite.
 bug-ack-before-fsync = []
 bug-stale-read = []
 

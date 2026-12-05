@@ -1,4 +1,4 @@
-//! Integration tests for the simulated network (milestone 2).
+//! Integration tests for the simulated network.
 
 use std::time::Duration;
 

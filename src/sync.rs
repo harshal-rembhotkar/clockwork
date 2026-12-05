@@ -1,7 +1,7 @@
 //! Single-threaded channels for communication between tasks.
 //!
 //! These use `Rc`/`RefCell`. They are deterministic and must not cross threads.
-//! The simulated network (milestone 2) builds node inboxes on [`mpsc`].
+//! The simulated network builds node inboxes on [`mpsc`].
 
 /// A channel that carries a single value.
 pub mod oneshot {

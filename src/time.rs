@@ -1,4 +1,4 @@
-//! Virtual time (ADR-003).
+//! Event-driven virtual clock and timers.
 //!
 //! [`Instant`] counts nanoseconds since the simulation started. The clock
 //! moves only when every task is blocked, and then it jumps straight to the

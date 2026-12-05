@@ -1,4 +1,4 @@
-//! Deterministic throughput benchmark for `clockwork` (milestone 7).
+//! Deterministic throughput benchmark for `clockwork`.
 //!
 //! Measures simulated poll throughput without touching wall-clock time inside
 //! the binary. Run with:

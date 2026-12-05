@@ -1,6 +1,6 @@
-//! Simulated block disk with volatile write cache and fault injection (milestone 3).
+//! Simulated block disk with volatile write cache and fault injection.
 //!
-//! Built on the milestone 1 core (`time::sleep`, `TraceEvent`, and the `"disk"`
+//! Built on the deterministic core (`time::sleep`, `TraceEvent`, and the `"disk"`
 //! RNG stream). A [`Disk`] separates a **durable** sector image from a
 //! **volatile** write cache:
 //!
@@ -169,54 +169,107 @@ impl DiskConfig {
     }
 
     /// Sets [`DiskConfig::min_op_latency`] and [`DiskConfig::max_op_latency`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `max < min`.
     pub fn op_latency(mut self, min: Duration, max: Duration) -> Self {
+        assert!(
+            max >= min,
+            "clockwork: max_op_latency ({max:?}) must be >= min_op_latency ({min:?})"
+        );
         self.min_op_latency = min;
         self.max_op_latency = max;
         self
     }
 
     /// Sets [`DiskConfig::fsync_min_latency`] and [`DiskConfig::fsync_max_latency`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `max < min`.
     pub fn fsync_latency(mut self, min: Duration, max: Duration) -> Self {
+        assert!(
+            max >= min,
+            "clockwork: fsync_max_latency ({max:?}) must be >= fsync_min_latency ({min:?})"
+        );
         self.fsync_min_latency = min;
         self.fsync_max_latency = max;
         self
     }
 
     /// Sets [`DiskConfig::fsync_fail_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn fsync_fail_probability(mut self, probability: f64) -> Self {
+        assert_disk_probability("fsync_fail_probability", probability);
         self.fsync_fail_probability = probability;
         self
     }
 
     /// Sets [`DiskConfig::read_error_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn read_error_probability(mut self, probability: f64) -> Self {
+        assert_disk_probability("read_error_probability", probability);
         self.read_error_probability = probability;
         self
     }
 
     /// Sets [`DiskConfig::bit_flip_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn bit_flip_probability(mut self, probability: f64) -> Self {
+        assert_disk_probability("bit_flip_probability", probability);
         self.bit_flip_probability = probability;
         self
     }
 
     /// Sets [`DiskConfig::torn_write_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn torn_write_probability(mut self, probability: f64) -> Self {
+        assert_disk_probability("torn_write_probability", probability);
         self.torn_write_probability = probability;
         self
     }
 
     /// Sets [`DiskConfig::partial_sector_tear_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn partial_sector_tear_probability(mut self, probability: f64) -> Self {
+        assert_disk_probability("partial_sector_tear_probability", probability);
         self.partial_sector_tear_probability = probability;
         self
     }
 
     /// Sets [`DiskConfig::unsynced_persist_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn unsynced_persist_probability(mut self, probability: f64) -> Self {
+        assert_disk_probability("unsynced_persist_probability", probability);
         self.unsynced_persist_probability = probability;
         self
     }
+}
+
+fn assert_disk_probability(name: &str, probability: f64) {
+    assert!(
+        (0.0..=1.0).contains(&probability),
+        "clockwork: {name} must be in 0.0..=1.0, got {probability}"
+    );
 }
 
 /// Counters of operations and faults on a [`Disk`].
@@ -298,7 +351,7 @@ impl DiskInner {
 
 /// A simulated sector-addressed disk with a volatile write cache.
 ///
-/// Cheap to clone; clones refer to the same physical disk. `!Send` (ADR-002).
+/// Cheap to clone; clones refer to the same physical disk. `!Send` by design.
 #[derive(Clone)]
 pub struct Disk {
     inner: Rc<RefCell<DiskInner>>,

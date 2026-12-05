@@ -1,5 +1,5 @@
-//! Integration tests for milestone 5: seed sweeps, swarm profiles,
-//! linearizability checking, and liveness phases.
+//! Integration tests for seed sweeps, swarm profiles, linearizability
+//! checking, and liveness phases.
 
 use std::time::Duration;
 
@@ -71,7 +71,7 @@ fn liveness_phase_heals_partitions_and_enforces_deadline() {
 
 #[test]
 fn linearizability_checker_handles_multi_key_and_cas() {
-    let mut h = History::new();
+    let mut h: History<u64, u64> = History::new();
     let i0 = h.invoke(
         1,
         KvOp::Cas {
@@ -117,4 +117,18 @@ fn linearizability_checker_handles_multi_key_and_cas() {
     bad.complete(a, KvRet::CasResult(true), time::Instant::from_nanos(5));
     bad.complete(b, KvRet::CasResult(true), time::Instant::from_nanos(6));
     assert!(check_linearizability(&bad).is_err());
+
+    // Exhausting an explicit search budget fails cleanly instead of hanging.
+    let err = clockwork::linearizability::check_linearizability_with_budget(&h, 1)
+        .expect_err("budget of 1 state must exhaust on 2-op history");
+    assert!(err.message.contains("budget"));
+}
+
+#[test]
+#[should_panic(expected = "already completed")]
+fn history_rejects_double_completion() {
+    let mut h: History<u64, u64> = History::new();
+    let id = h.invoke(1, KvOp::Get { key: 1u64 }, time::Instant::from_nanos(0));
+    h.complete(id, KvRet::Value(None), time::Instant::from_nanos(1));
+    h.complete(id, KvRet::Value(None), time::Instant::from_nanos(2));
 }

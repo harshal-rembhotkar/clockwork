@@ -1,6 +1,6 @@
-//! Simulated unreliable network (milestone 2).
+//! Simulated unreliable packet-switched network.
 //!
-//! Built directly on top of the milestone 1 core (`spawn`, `time::sleep_until`,
+//! Built on the deterministic core (`spawn`, `time::sleep_until`,
 //! `sync::mpsc`, `TraceEvent`, and the `"net"` RNG stream).
 //!
 //! Messages are typed (`M: Clone + 'static`), with no serialisation overhead.
@@ -97,16 +97,33 @@ impl PartitionSchedule {
     }
 
     /// Sets [`PartitionSchedule::partition_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn partition_probability(mut self, probability: f64) -> Self {
+        assert_probability("partition_probability", probability);
         self.partition_probability = probability;
         self
     }
 
     /// Sets [`PartitionSchedule::heal_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn heal_probability(mut self, probability: f64) -> Self {
+        assert_probability("heal_probability", probability);
         self.heal_probability = probability;
         self
     }
+}
+
+fn assert_probability(name: &str, probability: f64) {
+    assert!(
+        (0.0..=1.0).contains(&probability),
+        "clockwork: {name} must be in 0.0..=1.0, got {probability}"
+    );
 }
 
 /// Network latency and fault configuration.
@@ -154,27 +171,50 @@ impl NetConfig {
     }
 
     /// Sets [`NetConfig::min_latency`] and [`NetConfig::max_latency`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `max < min`.
     pub fn latency(mut self, min: Duration, max: Duration) -> Self {
+        assert!(
+            max >= min,
+            "clockwork: max_latency ({max:?}) must be >= min_latency ({min:?})"
+        );
         self.min_latency = min;
         self.max_latency = max;
         self
     }
 
     /// Sets [`NetConfig::tail_probability`] and [`NetConfig::tail_latency`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn tail_latency(mut self, probability: f64, max: Duration) -> Self {
+        assert_probability("tail_probability", probability);
         self.tail_probability = probability;
         self.tail_latency = max;
         self
     }
 
     /// Sets [`NetConfig::drop_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn drop_probability(mut self, probability: f64) -> Self {
+        assert_probability("drop_probability", probability);
         self.drop_probability = probability;
         self
     }
 
     /// Sets [`NetConfig::duplicate_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
     pub fn duplicate_probability(mut self, probability: f64) -> Self {
+        assert_probability("duplicate_probability", probability);
         self.duplicate_probability = probability;
         self
     }
@@ -304,7 +344,7 @@ impl<M: Clone + 'static> NetworkState<M> {
 
 /// A simulated packet-switched network shared by [`Endpoint`]s.
 ///
-/// `!Send` by design (ADR-002). Cheap to clone.
+/// `!Send` by design. Cheap to clone.
 pub struct Network<M> {
     state: Rc<RefCell<NetworkState<M>>>,
 }
@@ -346,7 +386,7 @@ impl<M: Clone + 'static> Network<M> {
         }));
         if let Some(interval) = interval {
             let weak: Weak<RefCell<NetworkState<M>>> = Rc::downgrade(&state);
-            let task = handle.spawn(async move {
+            let task = handle.spawn_detached_system(async move {
                 loop {
                     time::sleep(interval).await;
                     let Some(state) = weak.upgrade() else {
@@ -468,9 +508,39 @@ impl<M: Clone + 'static> Network<M> {
     }
 
     /// Replaces the network configuration at runtime (e.g. to disable faults
-    /// during a liveness phase).
+    /// during a liveness phase). Updates the background partition schedule task
+    /// if [`NetConfig::random_partitions`] changed.
     pub fn set_config(&self, config: NetConfig) {
-        self.state.borrow_mut().config = config;
+        let (old_task, new_interval, handle) = {
+            let mut state = self.state.borrow_mut();
+            let old_interval = state.config.random_partitions.as_ref().map(|s| s.interval);
+            let new_interval = config.random_partitions.as_ref().map(|s| s.interval);
+            state.config = config;
+            if old_interval == new_interval {
+                return;
+            }
+            (
+                state.partition_task.take(),
+                new_interval,
+                state.handle.clone(),
+            )
+        };
+        if let Some(task) = old_task {
+            task.abort();
+        }
+        if let Some(interval) = new_interval {
+            let weak: Weak<RefCell<NetworkState<M>>> = Rc::downgrade(&self.state);
+            let task = handle.spawn_detached_system(async move {
+                loop {
+                    time::sleep(interval).await;
+                    let Some(state) = weak.upgrade() else {
+                        break;
+                    };
+                    state.borrow_mut().tick_random_partition();
+                }
+            });
+            self.state.borrow_mut().partition_task = Some(task);
+        }
     }
 
     /// Counters of sent, delivered, duplicated, and dropped messages.

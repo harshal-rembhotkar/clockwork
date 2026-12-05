@@ -31,7 +31,7 @@ fn golden_scenario(seed: u64) -> u64 {
 
 #[test]
 fn golden_trace_hash_is_pinned() {
-    // Update this only intentionally and record why in docs/DECISIONS.md.
+    // Update this constant only when changing scheduling or RNG consumption intentionally.
     const EXPECTED_HASH: u64 = 0xd401_fdc0_83fc_6192;
     let actual = golden_scenario(0x5eed_cafe);
     assert_eq!(

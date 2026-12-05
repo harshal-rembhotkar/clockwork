@@ -1,4 +1,4 @@
-//! CLI tool for diffing dumped `clockwork` execution traces (milestone 7).
+//! CLI tool for diffing dumped `clockwork` execution traces.
 //!
 //! Usage:
 //!     cargo run --bin clockwork-trace -- diff <trace_a> <trace_b>

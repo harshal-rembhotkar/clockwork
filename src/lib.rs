@@ -30,18 +30,23 @@
 //! assert_eq!(elapsed, Duration::from_secs(5));
 //! ```
 //!
-//! ## The rules
+//! ## Determinism contract
 //!
-//! Code under simulation must not use wall-clock time, real threads, OS
-//! randomness, or hash-ordered iteration. Use [`time`], [`spawn`], [`rng`],
-//! and `BTreeMap`. See `CLAUDE.md` / `AGENTS.md` and `docs/ARCHITECTURE.md`.
+//! Code running under simulation must not use wall-clock time, real OS threads,
+//! OS randomness, or hash-ordered iteration (`HashMap` / `HashSet`). Use
+//! [`time`], [`spawn`], [`rng`], and `BTreeMap` / `BTreeSet` instead.
+//!
+//! Each subsystem draws from an independent PRNG stream derived from the
+//! simulation seed (`"scheduler"`, `"user"`, `"net"`, `"disk"`, `"buggify"`,
+//! `"swarm"`), and every scheduling, network, disk, node, and fault event is
+//! folded into a stable 64-bit FNV-1a trace hash.
 //!
 //! ## Finding and replaying bugs
 //!
-//! Sweep seeds with [`harness::check_seeds`]. A failure prints
-//! `replay with CLOCKWORK_SEED=0x…`, and setting that variable re-runs exactly
-//! that execution. [`harness::check_determinism`] runs a scenario twice and
-//! pinpoints the first event where the runs diverge.
+//! Sweep seeds with [`harness::check_seeds`] or [`harness::sweep_seeds`]. A
+//! failure prints `replay with CLOCKWORK_SEED=0x…`, and setting that variable
+//! re-runs the exact execution. [`harness::check_determinism`] runs a scenario
+//! twice and pinpoints the first event where the runs diverge.
 
 pub mod buggify;
 pub mod disk;

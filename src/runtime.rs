@@ -28,7 +28,7 @@ use crate::task::{Cancel, JoinHandle, JoinState, ReadyQueue, TaskId, TaskWaker};
 use crate::time::{Instant, Sleep};
 use crate::trace::{Trace, TraceEvent};
 
-/// How the scheduler chooses among runnable tasks (ADR-004).
+/// How the scheduler chooses among runnable tasks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scheduling {
     /// Pick a uniformly random runnable task, using the `"scheduler"` RNG stream.
@@ -40,7 +40,7 @@ pub enum Scheduling {
 }
 
 /// Simulation configuration. Together with the code, it fully determines a run.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Config {
     /// The seed every RNG stream is derived from.
     pub seed: u64,
@@ -53,6 +53,8 @@ pub struct Config {
     pub max_time: Option<Duration>,
     /// Keep the full event list, not just the hash. Needed for divergence reports.
     pub record_trace: bool,
+    /// Probability that each `buggify!()` fault point is enabled for this seed.
+    pub buggify_enable_probability: f64,
 }
 
 impl Config {
@@ -69,6 +71,7 @@ impl Config {
             max_steps: Some(Self::DEFAULT_MAX_STEPS),
             max_time: Some(Self::DEFAULT_MAX_TIME),
             record_trace: false,
+            buggify_enable_probability: DEFAULT_ENABLE_PROBABILITY,
         }
     }
 
@@ -93,6 +96,20 @@ impl Config {
     /// Sets [`Config::record_trace`].
     pub fn record_trace(mut self, record_trace: bool) -> Self {
         self.record_trace = record_trace;
+        self
+    }
+
+    /// Sets [`Config::buggify_enable_probability`].
+    ///
+    /// # Panics
+    ///
+    /// Panics if `probability` is not in `0.0..=1.0`.
+    pub fn buggify_enable_probability(mut self, probability: f64) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&probability),
+            "clockwork: buggify_enable_probability must be in 0.0..=1.0, got {probability}"
+        );
+        self.buggify_enable_probability = probability;
         self
     }
 }
@@ -259,8 +276,10 @@ struct Inner {
     next_task_id: Cell<u64>,
     current_task: Cell<Option<TaskId>>,
     current_node: Cell<Option<NodeId>>,
-    /// Set while a task is polled. If a poll unwinds, it stays set (ADR-007).
+    /// Set while a task is polled. If a poll unwinds, it stays set.
     poisoned: Cell<bool>,
+    max_steps: Cell<Option<u64>>,
+    max_time: Cell<Option<Duration>>,
     scheduler_rng: RefCell<DetRng>,
     user_rng: RefCell<DetRng>,
     net_rng: RefCell<DetRng>,
@@ -277,7 +296,7 @@ struct Inner {
 ///
 /// Inside `Sim::block_on`, [`Handle::current`] returns it. The free functions
 /// ([`crate::spawn`], [`crate::time::sleep`], and others) delegate to it. It is
-/// `!Send` by design (ADR-002).
+/// `!Send` by design.
 #[derive(Clone)]
 pub struct Handle {
     inner: Rc<Inner>,
@@ -563,6 +582,7 @@ impl fmt::Debug for Handle {
 /// assert_eq!(sim.now().since_start(), Duration::from_secs(60));
 /// ```
 pub struct Sim {
+    config: Config,
     handle: Handle,
 }
 
@@ -573,7 +593,15 @@ impl Sim {
     }
 
     /// A simulation with an explicit configuration.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `config.buggify_enable_probability` is not in `0.0..=1.0`.
     pub fn with_config(config: Config) -> Self {
+        assert!(
+            (0.0..=1.0).contains(&config.buggify_enable_probability),
+            "clockwork: buggify_enable_probability must be in 0.0..=1.0"
+        );
         let inner = Inner {
             owner: thread::current().id(),
             clock: Cell::new(Instant::ZERO),
@@ -582,19 +610,22 @@ impl Sim {
             current_task: Cell::new(None),
             current_node: Cell::new(None),
             poisoned: Cell::new(false),
+            max_steps: Cell::new(config.max_steps),
+            max_time: Cell::new(config.max_time),
             scheduler_rng: RefCell::new(DetRng::for_stream(config.seed, "scheduler")),
             user_rng: RefCell::new(DetRng::for_stream(config.seed, "user")),
             net_rng: RefCell::new(DetRng::for_stream(config.seed, "net")),
             disk_rng: RefCell::new(DetRng::for_stream(config.seed, "disk")),
             buggify_rng: RefCell::new(DetRng::for_stream(config.seed, "buggify")),
-            buggify: RefCell::new(BuggifyState::new(DEFAULT_ENABLE_PROBABILITY)),
+            buggify: RefCell::new(BuggifyState::new(config.buggify_enable_probability)),
             tasks: RefCell::new(BTreeMap::new()),
             ready: Arc::new(Mutex::new(VecDeque::new())),
             timers: RefCell::new(Timers::default()),
             trace: RefCell::new(Trace::new(config.record_trace)),
-            config,
+            config: config.clone(),
         };
         Self {
+            config,
             handle: Handle {
                 inner: Rc::new(inner),
             },
@@ -608,7 +639,21 @@ impl Sim {
 
     /// The configuration.
     pub fn config(&self) -> &Config {
-        &self.handle.inner.config
+        &self.config
+    }
+
+    /// Updates the step limit, allowing a simulation that hit
+    /// [`SimError::StepLimit`] to raise its budget and resume.
+    pub fn set_max_steps(&mut self, max_steps: Option<u64>) {
+        self.config.max_steps = max_steps;
+        self.handle.inner.max_steps.set(max_steps);
+    }
+
+    /// Updates the virtual time limit, allowing a simulation that hit
+    /// [`SimError::TimeLimit`] to raise its budget and resume.
+    pub fn set_max_time(&mut self, max_time: Option<Duration>) {
+        self.config.max_time = max_time;
+        self.handle.inner.max_time.set(max_time);
     }
 
     /// The seed.
@@ -647,7 +692,7 @@ impl Sim {
         self.handle.buggify_report()
     }
 
-    /// Whether a task panicked during an earlier run (ADR-007).
+    /// Whether a task panicked during an earlier run.
     pub fn is_poisoned(&self) -> bool {
         self.handle.inner.poisoned.get()
     }
@@ -655,7 +700,7 @@ impl Sim {
     /// Runs the simulation until `future` completes, and returns its output.
     ///
     /// `future` runs as a task alongside any others. When it completes, other
-    /// tasks stay parked and resume on the next `block_on` (ADR-013).
+    /// tasks stay parked and resume on the next `block_on`.
     ///
     /// # Errors
     ///
@@ -664,7 +709,7 @@ impl Sim {
     ///
     /// # Panics
     ///
-    /// Propagates any panic from any task (ADR-007), after which the `Sim` is
+    /// Propagates any panic from any task, after which the `Sim` is
     /// poisoned. Panics if the `Sim` is already poisoned, if called while
     /// another simulation runs on this thread, or if the root task is aborted.
     pub fn block_on<F>(&mut self, future: F) -> Result<F::Output, SimError>
@@ -739,7 +784,7 @@ impl Sim {
     fn poll_task(&self, task: TaskId) -> Result<(), SimError> {
         let inner = &self.handle.inner;
         let steps = inner.steps.get() + 1;
-        if let Some(max_steps) = inner.config.max_steps
+        if let Some(max_steps) = inner.max_steps.get()
             && steps > max_steps
         {
             // Put it back (its `queued` flag is still set) so a later run can resume.
@@ -821,7 +866,7 @@ impl Sim {
             let Some(deadline) = timers.next_deadline() else {
                 return Ok(false);
             };
-            if let Some(limit) = inner.config.max_time
+            if let Some(limit) = inner.max_time.get()
                 && deadline > Instant::ZERO.saturating_add(limit)
             {
                 return Err(SimError::TimeLimit {

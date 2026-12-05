@@ -1,0 +1,33 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+
+language: "en-US"
+
+reviews:
+  profile: "assertive"
+  request_changes_workflow: false
+  high_level_summary: true
+  collapse_walkthrough: false
+  auto_review:
+    enabled: true
+    drafts: false
+    base_branches:
+      - "^main$"
+  path_filters:
+    - "!target/**"
+    - "!Cargo.lock"
+  path_instructions:
+    - path: "src/**/*.rs"
+      instructions: |
+        This is a zero-dependency deterministic simulation testing (DST) crate in Rust.
+        Strictly verify:
+        - Determinism: no wall-clock time (`std::time::Instant`, `SystemTime`), no real OS threads (`std::thread::spawn`, `scope`, `sleep`), no OS randomness, and no hash-ordered collections (`HashMap`, `HashSet`, `RandomState`). Prefer `BTreeMap`/`BTreeSet`/`Vec`.
+        - Re-entrancy safety: never hold a `RefCell` borrow across a `.poll()`, a `Waker::wake*()` call, or dropping a user future.
+        - Safety & errors: `unsafe` is forbidden crate-wide. Expected failures return `Result`; invariant violations panic with `clockwork:`-prefixed messages. Avoid bare `.unwrap()` in library code.
+        - Observability: every new scheduling, network, disk, node, or fault event must emit a `TraceEvent` folded into the FNV-1a trace hash.
+        - Documentation: all public items must have accurate rustdoc comments without broken intra-doc links.
+    - path: "tests/**/*.rs"
+      instructions: |
+        Verify tests never depend on real wall-clock time, sweep multiple seeds where appropriate, and cover determinism replay (`check_determinism`) for any new subsystem behavior.
+    - path: "Cargo.toml"
+      instructions: |
+        This crate intentionally has zero runtime and dev dependencies. Flag any newly added dependency unless explicitly justified.
